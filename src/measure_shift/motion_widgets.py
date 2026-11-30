@@ -11,7 +11,7 @@ from .joystick import INPUT_DEBOUNCE_S
 from .motion import MotionConfig
 
 
-MOTION_SETUP_TITLE = "Motion Setup"
+MOTION_SETUP_TITLE = "Motion Settings"
 
 
 class AxisKeyboardFilter(QtCore.QObject):
@@ -331,6 +331,32 @@ class MotionDock(QtWidgets.QDockWidget):
         form.addRow(self.arm_button)
         layout.addWidget(jogging)
 
+        recovery = self.ui.group("Alignment recovery")
+        form = QtWidgets.QFormLayout(recovery)
+        self.recovery_enabled = self.ui.check("Enable landmark recovery")
+        self.recovery_x_steps = QtWidgets.QSpinBox()
+        self.recovery_x_steps.setRange(0, 1000)
+        self.recovery_x_nudges = QtWidgets.QSpinBox()
+        self.recovery_x_nudges.setRange(1, 1000)
+        self.recovery_rotation_steps = QtWidgets.QSpinBox()
+        self.recovery_rotation_steps.setRange(0, 10000)
+        self.recovery_settle_s = self._number(0, 60, 2)
+        self.recovery_settle_s.setSuffix(" s")
+        self.recovery_x_direction = QtWidgets.QComboBox()
+        self.recovery_x_direction.addItem("", "right")
+        self.recovery_x_direction.addItem("", "left")
+        self.ui.bind(self.recovery_rotation_steps.setToolTip, "Measured rotation nudges per full revolution. Set to zero to disable recovery.")
+        self.ui.bind(self.recovery_x_nudges.setToolTip, "Larger steps search faster but may skip the landmark.")
+        self.ui.bind(self.recovery_settle_s.setToolTip, "Minimum wait after each nudge before taking a camera frame.")
+        form.addRow(self.recovery_enabled)
+        for label, control in (("Maximum X search steps", self.recovery_x_steps),
+                               ("X nudges per search step", self.recovery_x_nudges),
+                               ("Rotation nudges per revolution", self.recovery_rotation_steps),
+                               ("Camera settling time", self.recovery_settle_s),
+                               ("X search direction", self.recovery_x_direction)):
+            form.addRow(self.ui.label(label), control)
+        layout.addWidget(recovery)
+
         calibration = self.ui.group("Pixel calibration")
         form = QtWidgets.QFormLayout(calibration)
         self.pixel_scale = self.ui.label("Pixels: not calibrated")
@@ -352,7 +378,7 @@ class MotionDock(QtWidgets.QDockWidget):
         form.addRow(self.ui.label("Test presses (+ right / − left)"), self.test_presses)
         form.addRow(self.calibrate_button)
         layout.addWidget(calibration)
-        for group in (timing, connection, inputs, calibration):
+        for group in (timing, connection, inputs, calibration, recovery):
             group.layout().setRowWrapPolicy(QtWidgets.QFormLayout.RowWrapPolicy.WrapLongRows)
         layout.addStretch()
         scroll = QtWidgets.QScrollArea()
@@ -364,6 +390,11 @@ class MotionDock(QtWidgets.QDockWidget):
             control.editingFinished.connect(self._edited)
         for control in (self.port, self.frequency, self.test_presses, self.pulse_ms, self.release_ms):
             control.valueChanged.connect(self._edited)
+        for control in (self.recovery_x_steps, self.recovery_x_nudges, self.recovery_rotation_steps, self.recovery_settle_s):
+            control.setKeyboardTracking(False)
+            control.valueChanged.connect(self._edited)
+        self.recovery_enabled.toggled.connect(self._edited)
+        self.recovery_x_direction.currentIndexChanged.connect(self._edited)
         for control in (self.left_channel, self.right_channel, self.reference_channel, self.align_channel):
             control.currentIndexChanged.connect(self._inputs_edited)
         self.active_high.toggled.connect(self._inputs_edited)
@@ -406,6 +437,9 @@ class MotionDock(QtWidgets.QDockWidget):
                      "Earliest repeat after {:g} ms.", round(self.preview.period_ms, 1))
 
     def _translate_channels(self):
+        with QtCore.QSignalBlocker(self.recovery_x_direction):
+            self.recovery_x_direction.setItemText(0, self.ui.text("Right"))
+            self.recovery_x_direction.setItemText(1, self.ui.text("Left"))
         for control in (self.left_channel, self.right_channel, self.reference_channel, self.align_channel):
             with QtCore.QSignalBlocker(control):
                 for index in range(control.count()):
@@ -478,6 +512,12 @@ class MotionDock(QtWidgets.QDockWidget):
                     control.setChecked(value)
             self.frequency.setValue(config.repeat_hz)
             self.test_presses.setValue(config.calibration_presses)
+            self.recovery_enabled.setChecked(config.recovery_enabled)
+            self.recovery_x_steps.setValue(config.recovery_x_steps)
+            self.recovery_x_nudges.setValue(config.recovery_x_nudges)
+            self.recovery_rotation_steps.setValue(config.recovery_rotation_steps)
+            self.recovery_settle_s.setValue(config.recovery_settle_s)
+            self.recovery_x_direction.setCurrentIndex(self.recovery_x_direction.findData(config.recovery_x_direction))
             scale = config.pixels_per_right_press
             if scale is None:
                 self.ui.bind(self.pixel_scale.setText, "Pixels: not calibrated")
@@ -497,7 +537,12 @@ class MotionDock(QtWidgets.QDockWidget):
             config = replace(old, host=self.host.text().strip(), port=self.port.value(),
                              output_uid=self.output_uid.text().strip(), digital_uid=self.digital_uid.text().strip(),
                              pulse_ms=self.pulse_ms.value(), release_ms=self.release_ms.value(),
-                             repeat_hz=self.frequency.value(), calibration_presses=self.test_presses.value()).validated()
+                             repeat_hz=self.frequency.value(), calibration_presses=self.test_presses.value(),
+                             recovery_enabled=self.recovery_enabled.isChecked(),
+                             recovery_x_steps=self.recovery_x_steps.value(), recovery_x_nudges=self.recovery_x_nudges.value(),
+                             recovery_rotation_steps=self.recovery_rotation_steps.value(),
+                             recovery_settle_s=self.recovery_settle_s.value(),
+                             recovery_x_direction=self.recovery_x_direction.currentData()).validated()
             if any(getattr(config, key) != getattr(old, key) for key in
                    ("host", "port", "output_uid", "pulse_ms")):
                 config = config.without_press_scale()

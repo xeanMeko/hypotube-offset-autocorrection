@@ -633,6 +633,24 @@ def test_shared_reference_input_is_rejected_until_assigned_separately(applicatio
     dock.close()
 
 
+def test_recovery_controls_update_and_restore_motion_settings(application):
+    dock = MotionDock(MotionConfig.quad_defaults())
+    dock.recovery_rotation_steps.setValue(120)
+    dock.recovery_x_steps.setValue(4)
+    dock.recovery_x_nudges.setValue(3)
+    dock.recovery_settle_s.setValue(.75)
+    dock.recovery_x_direction.setCurrentIndex(dock.recovery_x_direction.findData("left"))
+    dock.recovery_enabled.setChecked(True)
+    saved = MotionConfig.from_dict(dock.config.to_dict())
+    dock.set_config(MotionConfig.quad_defaults())
+    dock.set_config(saved)
+    assert dock.recovery_enabled.isChecked()
+    assert (dock.recovery_rotation_steps.value(), dock.recovery_x_steps.value(),
+            dock.recovery_x_nudges.value(), dock.recovery_settle_s.value(),
+            dock.recovery_x_direction.currentData()) == (120, 4, 3, .75, "left")
+    dock.close()
+
+
 def test_other_edits_and_status_sync_preserve_pending_input_mapping(application):
     dock = MotionDock()
     errors = []

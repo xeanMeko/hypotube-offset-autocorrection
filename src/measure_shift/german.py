@@ -1,6 +1,23 @@
 """German operator-facing text, keyed by the English source strings."""
 
 GERMAN = {
+    "Alignment recovery": "Ausrichtung wiederherstellen",
+    "Enable landmark recovery": "Merkmalssuche aktivieren",
+    "Maximum X search steps": "Maximale X-Suchschritte",
+    "X nudges per search step": "X-Impulse pro Suchschritt",
+    "Rotation nudges per revolution": "Drehimpulse pro Umdrehung",
+    "Camera settling time": "Kamera-Einschwingzeit",
+    "X search direction": "X-Suchrichtung",
+    "Measured rotation nudges per full revolution. Set to zero to disable recovery.": "Gemessene Drehimpulse pro voller Umdrehung. Null deaktiviert die Suche.",
+    "Larger steps search faster but may skip the landmark.": "Größere Schritte suchen schneller, können aber das Merkmal überspringen.",
+    "Minimum wait after each nudge before taking a camera frame.": "Minimale Wartezeit nach jedem Impuls vor der Kameraaufnahme.",
+    "Searching for the landmark": "Merkmal wird gesucht",
+    "Landmark found; resuming alignment": "Merkmal gefunden; Ausrichtung wird fortgesetzt",
+    "Landmark recovery exhausted the configured search": "Merkmal innerhalb des eingestellten Suchbereichs nicht gefunden",
+    "Invalid recovery enable setting": "Ungültige Einstellung für die Merkmalssuche",
+    "Invalid recovery search count": "Ungültige Anzahl für die Merkmalssuche",
+    "Recovery settling time must be between 0 and 60 seconds": "Die Einschwingzeit muss zwischen 0 und 60 Sekunden liegen",
+    "Invalid recovery X direction": "Ungültige X-Suchrichtung",
     "ViewBox options": "Ansichtsoptionen",
     "View All": "Alles einpassen",
     "X axis": "X-Achse",
@@ -299,7 +316,7 @@ GERMAN = {
         "Öffnet die Relais und bricht weitere Tastendrücke ab. Bereits angenommene Schritte führt die Achssteuerung zu Ende.",
     "Waiting for administrator approval for Master Brick USB access":
         "Warten auf die Freigabe des Master-Brick-USB-Zugriffs durch die Administration",
-    "Motion Setup": "Achse einrichten",
+    "Motion Settings": "Bewegungseinstellungen",
     "Bricklet connection": "Bricklet-Verbindung",
     "Leave empty for relay-only operation without digital input triggers.":
         "Für reinen Relaisbetrieb ohne digitale Auslöser leer lassen.",
@@ -689,6 +706,8 @@ GERMAN = {
 
 # Fully formatted messages received from the acquisition and motion workers.
 WORKER_TEMPLATES = (
+    (r"Searching for landmark · X step (?P<x>\d+)/(?P<xmax>\d+) · rotation (?P<rot>\d+)/(?P<rotmax>\d+)",
+     "Merkmalssuche · X-Schritt {x}/{xmax} · Drehung {rot}/{rotmax}"),
     (r"UID (?P<uid>\S+) is not a Quad Relay Bricklet", "UID {uid} gehört zu keinem Quad Relay Bricklet."),
     (r"Tinkerforge bindings are unavailable\. Install measure-shift\[motion\] in this environment\. Details: (?P<detail>.+)",
      "Tinkerforge-Anbindung nicht verfügbar. Installieren Sie measure-shift[motion] in dieser Umgebung. Details: {detail}"),

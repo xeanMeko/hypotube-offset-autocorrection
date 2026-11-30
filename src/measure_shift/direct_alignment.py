@@ -4,6 +4,10 @@ from __future__ import annotations
 from .joystick import Direction
 
 
+class NoProgressError(ValueError):
+    """An axis has exhausted its no-progress attempts."""
+
+
 class AxisSearch:
     """Probe in one direction, then use the outcome of each nudge to choose the next one."""
 
@@ -46,6 +50,6 @@ class AxisSearch:
         else:
             self._no_progress += 1
             if self._no_progress >= 4:
-                raise ValueError(f"Direct {self.axis} alignment stopped after 4 joystick nudges without progress")
+                raise NoProgressError(f"Direct {self.axis} alignment stopped after 4 joystick nudges without progress")
         self._previous_offset = offset
         return self._direction

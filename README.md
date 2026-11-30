@@ -361,6 +361,16 @@ axis if needed. It can revisit an axis displaced by a later move. Three fresh,
 valid frames with both axes individually within tolerance confirm alignment.
 Pixel calibration still measures X movement per right press.
 
+In **Motion Setup → Alignment recovery**, you can enable landmark recovery
+for Align XY. Measure the number of rotation-up relay nudges in one full turn
+and enter it as **Rotation nudges per revolution**; zero leaves recovery off.
+When matching remains invalid, the app searches one rotation at the current X
+position, then repeats at up to **Maximum X search steps** positions in the
+selected direction. Each X search step sends **X nudges per search step**
+nudges. Larger steps cover distance faster but can skip the landmark. Set
+**Camera settling time** long enough for a sharp frame after each nudge.
+The app resumes alignment on a valid match or stops when the search is exhausted.
+
 ### Two-Master factory simulator (bench test only)
 
 Run from the repository root with Brick Daemon running. The simulator checks the

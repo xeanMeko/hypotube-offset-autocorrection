@@ -316,3 +316,22 @@ def test_quad_y_reversal_and_unreachable_tolerance():
         axis.finish()
     assert not moves(axis.sample(.2, dy=-2))
     assert "Requested Y tolerance" in axis.controller.message
+
+
+@pytest.mark.parametrize("failed_axis", ["X", "Y"])
+def test_quad_no_progress_stops_only_failed_axis(failed_axis):
+    axis = DirectAxis(config=MotionConfig.quad_defaults())
+    dx, dy = (20, 8) if failed_axis == "X" else (8, 20)
+    first = Direction.RIGHT if failed_axis == "X" else Direction.UP
+    other = Direction.UP if failed_axis == "X" else Direction.RIGHT
+    for _ in range(4):
+        assert moves(axis.sample(dx, dy=dy))[0].direction == first
+        axis.finish()
+    assert moves(axis.sample(dx, dy=dy))[0].direction == other
+    axis.finish()
+    dx, dy = (20, .5) if failed_axis == "X" else (.5, 20)
+    for _ in range(3):
+        assert not moves(axis.sample(dx, dy=dy))
+    assert axis.controller._operation is None
+    assert f"Direct {failed_axis} alignment stopped after 4" in axis.controller.message
+    assert axis.controller.message != "XY aligned"

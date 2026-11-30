@@ -45,6 +45,96 @@ def pixel_config(**kwargs):
                         calibration_source_id="ids:1", calibration_shape=(32, 48), **kwargs)
 
 
+def test_landmark_recovery_searches_rotation_and_multiple_x_nudges_then_stops():
+    config = replace(MotionConfig.quad_defaults(), recovery_enabled=True, recovery_rotation_steps=2,
+                     recovery_x_steps=1, recovery_x_nudges=2, recovery_x_direction="left",
+                     recovery_settle_s=.4)
+    controller = ready(config)
+    controller.request_align()
+    controller.tick(1)
+    controller.acknowledge_freshness(1)
+    controller.tick(1.3, feedback=feedback("bad1", 0, 1.3, usable=False, validity="invalid"))
+    actions = controller.tick(4.4, feedback=feedback("bad2", 0, 4.4, usable=False, validity="invalid"))
+    assert [a.kind for a in actions] == ["freshness"]
+    assert actions[0].after == pytest.approx(4.8)
+    controller.acknowledge_freshness(2)
+    now, generation = 4.9, 2
+    directions = []
+    for index in range(7):
+        actions = controller.tick(now, feedback=feedback(f"search{index}", 0, now, generation=generation,
+                                                         usable=False, validity="invalid"))
+        directions.extend(a.direction for a in moves(actions))
+        if controller._operation is None:
+            break
+        now += .1
+        actions = controller.tick(now, state())
+        assert [a.kind for a in actions] == ["freshness"]
+        generation += 1
+        controller.acknowledge_freshness(generation)
+        now = actions[0].after + .01
+    assert directions == [Direction.UP, Direction.UP, Direction.LEFT, Direction.LEFT, Direction.UP, Direction.UP]
+    assert controller._operation is None
+    assert "exhausted" in controller.message
+
+
+def test_landmark_recovery_resumes_on_valid_feedback_and_manual_input_cancels():
+    config = replace(MotionConfig.quad_defaults(), recovery_enabled=True, recovery_rotation_steps=2)
+    controller = ready(config)
+    controller.request_align()
+    controller.tick(1)
+    controller.acknowledge_freshness(1)
+    controller.tick(1.3, feedback=feedback("bad1", 0, 1.3, usable=False, validity="invalid"))
+    controller.tick(4.4, feedback=feedback("bad2", 0, 4.4, usable=False, validity="invalid"))
+    controller.acknowledge_freshness(2)
+    actions = controller.tick(4.7, feedback=feedback("found", 5, 4.7, generation=2, dy=0))
+    assert not controller._recovering
+    assert moves(actions)[0].direction == Direction.RIGHT
+    controller.set_keyboard(False, False, True, False)
+    controller.tick(4.8)
+    assert controller._operation is None
+    assert "Manual input" in controller.message
+
+
+@pytest.mark.parametrize("config", [MotionConfig.quad_defaults(),
+    replace(MotionConfig.quad_defaults(), recovery_enabled=True, recovery_rotation_steps=0),
+    replace(MotionConfig(), recovery_enabled=True, recovery_rotation_steps=2)])
+def test_landmark_recovery_requires_enabled_configured_two_axis_hardware(config):
+    controller = ready(config)
+    controller.request_align()
+    controller.tick(1)
+    controller.acknowledge_freshness(1)
+    controller.tick(1.3, feedback=feedback("bad1", 0, 1.3, usable=False, validity="invalid"))
+    actions = controller.tick(4.4, feedback=feedback("bad2", 0, 4.4, usable=False, validity="invalid"))
+    assert any(action.kind == "stop" for action in actions)
+    assert not controller._recovering
+
+
+def test_landmark_recovery_stops_when_fresh_frame_is_missing():
+    config = replace(MotionConfig.quad_defaults(), recovery_enabled=True, recovery_rotation_steps=2)
+    controller = ready(config)
+    controller.request_align()
+    controller.tick(1)
+    controller.acknowledge_freshness(1)
+    controller.tick(1.3, feedback=feedback("bad1", 0, 1.3, usable=False, validity="invalid"))
+    controller.tick(4.4, feedback=feedback("bad2", 0, 4.4, usable=False, validity="invalid"))
+    controller.acknowledge_freshness(2)
+    actions = controller.tick(8.0)
+    assert any(action.kind == "stop" for action in actions)
+    assert not controller._recovering
+
+
+def test_recovery_settings_roundtrip_and_validation():
+    config = replace(MotionConfig.quad_defaults(), recovery_enabled=True, recovery_x_steps=3,
+                     recovery_x_nudges=4, recovery_rotation_steps=100,
+                     recovery_settle_s=1.25, recovery_x_direction="left")
+    assert MotionConfig.from_dict(config.to_dict()) == config
+    assert not MotionConfig.from_dict({}).recovery_enabled
+    for change in ({"recovery_x_nudges": 0}, {"recovery_rotation_steps": -1},
+                   {"recovery_settle_s": float("nan")}, {"recovery_x_direction": "up"}):
+        with pytest.raises(ValueError):
+            replace(config, **change).validated()
+
+
 @pytest.mark.parametrize("field,value", [
     ("repeat_hz", 0), ("repeat_hz", 11), ("repeat_hz", math.nan),
     ("pulse_ms", 0), ("pulse_ms", 5001), ("release_ms", 0),

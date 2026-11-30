@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Callable
 
-from .direct_alignment import AxisSearch
+from .direct_alignment import AxisSearch, NoProgressError
 from .joystick import INPUT_DEBOUNCE_S, Direction, JoystickPort, JoystickState, WiredJoystick
 from .motion_hardware import MasterBrickAccessError, TinkerforgeMotionHardware
 from .workers import LatestValue, MeasurementWorker
@@ -44,13 +44,31 @@ class MotionConfig:
     pixels_per_right_press: float | None = None
 
     # Profiles written before relay selection used the dual-relay harness.
-    quad_relay: bool = False
+    quad_relay: bool = True
+    recovery_enabled: bool = True
+    recovery_x_steps: int = 1
+    recovery_x_nudges: int = 1
+    recovery_rotation_steps: int = 0
+    recovery_settle_s: float = .2
+    recovery_x_direction: str = "left"
 
     @classmethod
     def quad_defaults(cls) -> MotionConfig:
         return cls(quad_relay=True, output_uid="2imB")
 
     def validated(self) -> MotionConfig:
+        if type(self.recovery_enabled) is not bool:
+            raise ValueError("Invalid recovery enable setting")
+        for value, low, high in ((self.recovery_x_steps, 0, 1000),
+                                 (self.recovery_x_nudges, 1, 1000),
+                                 (self.recovery_rotation_steps, 0, 10000)):
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError("Invalid recovery search count")
+        if (isinstance(self.recovery_settle_s, bool) or not isinstance(self.recovery_settle_s, (int, float))
+                or not math.isfinite(self.recovery_settle_s) or not 0 <= self.recovery_settle_s <= 60):
+            raise ValueError("Recovery settling time must be between 0 and 60 seconds")
+        if self.recovery_x_direction not in ("left", "right"):
+            raise ValueError("Invalid recovery X direction")
         if type(self.quad_relay) is not bool:
             raise ValueError("Invalid relay type")
         if not isinstance(self.host, str) or not self.host.strip():
@@ -292,7 +310,9 @@ class MotionController:
         self._corrections = 0
         self._confirmations = 0
         self._alignment_search: AxisSearch | None = None
+        self._failed_alignment_axes: dict[str, str] = {}
         self._stopping = False
+        self._recovering = False
 
     def configure(self, config: MotionConfig, revision: int = 0) -> None:
         config = config.validated()
@@ -438,6 +458,7 @@ class MotionController:
         # Recoverable operation failures stop motion without requiring another
         # Enable click. Hardware faults and setup changes explicitly disarm.
         self._operation = self._pending_operation = None
+        self._recovering = False
         self._alignment_search = None
         self._feedback_retry_started_at = None
         self._confirmations = 0
@@ -468,7 +489,8 @@ class MotionController:
         return left or self.keyboard[0], right or self.keyboard[1]
 
     def _freshness(self, now):
-        self._fresh_cutoff = now + max(self.SETTLE_S, self.context.settling_s)
+        self._fresh_cutoff = now + max(self.SETTLE_S, self.context.settling_s,
+                                      self.config.recovery_settle_s if self._recovering else 0)
         if self._stage == "postmove" and (
                 self._operation != "calibration" or self._presses_sent < abs(self._calibration_presses)):
             self._fresh_cutoff = max(self._fresh_cutoff, self._next_nudge_at)
@@ -501,11 +523,13 @@ class MotionController:
             self.message = "A running, unpaused IDS or Basler camera and a reference are required"
             return
         self._operation, self._stage = kind, "baseline"
+        self._recovering = False
         self._op_started = now
         self._feedback_retry_started_at = None
         self._calibration_presses = presses
         self._presses_sent = 0
         self._corrections = self._confirmations = 0
+        self._failed_alignment_axes = {}
         self._alignment_search = None
         self._feedback = None
         self._neutral_required = True
@@ -524,7 +548,7 @@ class MotionController:
         return (self._operation == "align_direct" and feedback.validity == "uncertain"
                 and max(abs(feedback.dx), abs(feedback.dy)) > threshold)
 
-    def _retry_operation_feedback(self, now, reason):
+    def _retry_operation_feedback(self, now, reason, *, invalid_match=False):
         # Count elapsed time, not controller ticks or repeated reads of one
         # frame. New bad frames and post-move freshness barriers must not
         # extend this recovery window.
@@ -532,7 +556,18 @@ class MotionController:
             self._feedback_retry_started_at = now
         self._confirmations = 0
         if now - self._feedback_retry_started_at >= self.FEEDBACK_RETRY_S:
-            self.cancel(f"{reason}; no usable camera feedback within {self.FEEDBACK_RETRY_S:g} seconds")
+            if (invalid_match and self._operation == "align_direct" and not self._move
+                    and self.config.quad_relay and self.config.recovery_enabled
+                    and self.config.recovery_rotation_steps > 0):
+                self._recovering = True
+                self._recovery_started = now
+                self._recovery_rotations = self._recovery_x_steps = self._recovery_x_remaining = 0
+                self._alignment_search = None
+                self._feedback_retry_started_at = None
+                self.message = "Searching for the landmark"
+                self._freshness(now)
+            else:
+                self.cancel(f"{reason}; no usable camera feedback within {self.FEEDBACK_RETRY_S:g} seconds")
         else:
             self.message = f"{reason}; retrying camera feedback"
 
@@ -548,12 +583,23 @@ class MotionController:
             elif now > self._fresh_cutoff + max(3.0, self.context.max_feedback_age_s):
                 self.cancel("Fresh camera measurement timed out")
             return None
+        if self._recovering:
+            if now - feedback.received_at > self.context.max_feedback_age_s:
+                self._retry_operation_feedback(now, "Camera measurement is stale")
+                return None
+            if feedback.frame_id == self._last_consumed_frame:
+                return None
+            self._feedback_retry_started_at = None
+            self._last_consumed_frame = feedback.frame_id
+            return feedback
         if not self._feedback_usable(feedback):
             if (self._operation == "align_direct" and feedback.validity == "uncertain"
                     and math.isfinite(feedback.dx) and math.isfinite(feedback.dy)):
-                self._retry_operation_feedback(now, "Camera match is uncertain at low offset; a valid match is required")
+                self._retry_operation_feedback(now, "Camera match is uncertain at low offset; a valid match is required",
+                                               invalid_match=now - feedback.received_at <= self.context.max_feedback_age_s)
             else:
-                self._retry_operation_feedback(now, "Camera match is invalid or uncertain")
+                self._retry_operation_feedback(now, "Camera match is invalid or uncertain",
+                                               invalid_match=now - feedback.received_at <= self.context.max_feedback_age_s)
             return None
         if now - feedback.received_at > self.context.max_feedback_age_s:
             self._retry_operation_feedback(now, "Camera measurement is stale")
@@ -567,10 +613,12 @@ class MotionController:
     def _process_operation(self, now):
         if not self._operation:
             return
-        if now - self._op_started > self.MAX_OPERATION_S:
+        if not self._recovering and now - self._op_started > self.MAX_OPERATION_S:
             self.cancel("Camera-feedback motion reached its 60 second limit")
             return
         if self._move:
+            if self._recovering:
+                return
             feedback = self._feedback
             if (feedback is None or feedback.received_at < self._op_started or
                     feedback.reference_id != self.context.reference_id or feedback.config_id != self.context.config_id or
@@ -587,6 +635,15 @@ class MotionController:
         feedback = self._consume_operation_feedback(now)
         if feedback is None or not self._operation:
             return
+        if self._recovering:
+            if feedback.usable and math.isfinite(feedback.dx) and math.isfinite(feedback.dy):
+                self._recovering = False
+                self._op_started += now - self._recovery_started
+                self._failed_alignment_axes = {}
+                self.message = "Landmark found; resuming alignment"
+            else:
+                self._recovery_step(now)
+                return
         if self._operation == "calibration":
             if self._stage == "baseline":
                 self._calibration_start_dx = feedback.dx
@@ -611,7 +668,12 @@ class MotionController:
         if self.config.quad_relay:
             axes["Y"] = feedback.dy
         target = "XY" if self.config.quad_relay else "X"
-        largest = max(axes, key=lambda axis: abs(axes[axis]))
+        available_axes = {axis: offset for axis, offset in axes.items()
+                          if axis not in self._failed_alignment_axes}
+        if not available_axes:
+            self.cancel("; ".join(self._failed_alignment_axes.values()))
+            return
+        largest = max(available_axes, key=lambda axis: abs(available_axes[axis]))
         if abs(axes[largest]) <= self.context.tolerance_px:
             self._alignment_search = None
             if not feedback.usable:
@@ -626,7 +688,8 @@ class MotionController:
                 self._operation = None
                 self._alignment_search = None
                 self.phase = "ready"
-                self.message = f"{target} aligned"
+                self.message = ("; ".join(self._failed_alignment_axes.values())
+                                if self._failed_alignment_axes else f"{target} aligned")
             return
         self._confirmations = 0
         if self._corrections >= self.MAX_CORRECTIONS:
@@ -637,6 +700,20 @@ class MotionController:
             search = self._alignment_search = AxisSearch(largest, self.context.tolerance_px)
         try:
             direction = search.next_direction(axes[search.axis])
+        except NoProgressError as exc:
+            self._failed_alignment_axes[search.axis] = str(exc)
+            self._alignment_search = None
+            if len(self._failed_alignment_axes) == len(axes):
+                self.cancel("; ".join(self._failed_alignment_axes.values()))
+                return
+            remaining = {axis: offset for axis, offset in axes.items()
+                         if axis not in self._failed_alignment_axes}
+            largest = max(remaining, key=lambda axis: abs(remaining[axis]))
+            if abs(remaining[largest]) <= self.context.tolerance_px:
+                self.message = str(exc)
+                return
+            search = self._alignment_search = AxisSearch(largest, self.context.tolerance_px)
+            direction = search.next_direction(remaining[largest])
         except ValueError as exc:
             self.cancel(str(exc))
             return
@@ -647,6 +724,25 @@ class MotionController:
         if search.crossed_target:
             label = f"Crossed {search.axis} target · reversing"
         self.message = f"{label} · correction {self._corrections} ({direction.name.lower()}){quality}"
+        self._press(direction, now, "align")
+
+    def _recovery_step(self, now):
+        if self._recovery_x_remaining:
+            self._recovery_x_remaining -= 1
+            direction = Direction.RIGHT if self.config.recovery_x_direction == "right" else Direction.LEFT
+        elif self._recovery_rotations < self.config.recovery_rotation_steps:
+            self._recovery_rotations += 1
+            direction = Direction.UP
+        elif self._recovery_x_steps < self.config.recovery_x_steps:
+            self._recovery_x_steps += 1
+            self._recovery_rotations = 0
+            self._recovery_x_remaining = self.config.recovery_x_nudges - 1
+            direction = Direction.RIGHT if self.config.recovery_x_direction == "right" else Direction.LEFT
+        else:
+            self.cancel("Landmark recovery exhausted the configured search")
+            return
+        self._stage = "moving"
+        self.message = f"Searching for landmark · X step {self._recovery_x_steps}/{self.config.recovery_x_steps} · rotation {self._recovery_rotations}/{self.config.recovery_rotation_steps}"
         self._press(direction, now, "align")
 
     def _read_reference_input(self, now: float) -> None:
