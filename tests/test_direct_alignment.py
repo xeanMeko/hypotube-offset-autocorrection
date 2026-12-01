@@ -5,8 +5,19 @@ import math
 import pytest
 
 from measure_shift.joystick import Direction, JoystickState
+from measure_shift.direct_alignment import AxisSearch
 from measure_shift.motion import MotionConfig
 from test_motion import CONTEXT, feedback, moves, ready, state
+
+
+@pytest.mark.parametrize("axis,offset,first", [
+    ("X", 8, Direction.RIGHT), ("X", -8, Direction.LEFT),
+    ("Y", 8, Direction.UP), ("Y", -8, Direction.DOWN),
+])
+def test_initial_probe_uses_offset_sign_and_reverses_if_error_grows(axis, offset, first):
+    search = AxisSearch(axis, tolerance_px=1)
+    assert search.next_direction(offset) == first
+    assert search.next_direction(offset * 1.5) == Direction(-first)
 
 
 class DirectAxis:

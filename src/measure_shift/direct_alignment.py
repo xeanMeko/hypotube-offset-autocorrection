@@ -19,7 +19,7 @@ class AxisSearch:
         self.axis = axis
         self._previous_offset: float | None = None
         self._last_crossing: tuple[float, float] | None = None
-        self._direction = Direction.RIGHT if axis == "X" else Direction.UP
+        self._direction: Direction | None = None
         self._change_threshold = max(.05, tolerance_px * .1)
         self._best_error = float("inf")
         self._no_progress = 0
@@ -42,6 +42,10 @@ class AxisSearch:
             self._best_measured_error = error
             self._best_move_count = len(self._moves)
         previous = self._previous_offset
+        if previous is None:
+            # The camera-to-motor polarity is unknown until a nudge is measured.
+            positive_direction = Direction.RIGHT if self.axis == "X" else Direction.DOWN
+            self._direction = positive_direction if offset > 0 else Direction(-positive_direction)
         self.crossed_target = previous is not None and (offset > 0) != (previous > 0)
         if self._probing and previous is not None and offset != previous:
             self._probing = False
