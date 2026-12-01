@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Callable
 
-from .direct_alignment import AxisSearch, NoProgressError
+from .direct_alignment import AxisSearch, NoProgressError, NudgeResolutionError
 from .joystick import INPUT_DEBOUNCE_S, Direction, JoystickPort, JoystickState, WiredJoystick
 from .motion_hardware import MasterBrickAccessError, TinkerforgeMotionHardware
 from .workers import LatestValue, MeasurementWorker
@@ -262,8 +262,8 @@ class MotionController:
     """A tick-driven state machine producing finite hardware actions."""
 
     SETTLE_S = .20
-    MAX_OPERATION_S = 60.0
-    MAX_CORRECTIONS = 100
+    MAX_OPERATION_S = 360.0
+    MAX_CORRECTIONS = 300
     FEEDBACK_RETRY_S = 3.0
     UNCERTAIN_ALIGNMENT_MIN_OFFSET_PX = 10.0
 
@@ -310,7 +310,9 @@ class MotionController:
         self._corrections = 0
         self._confirmations = 0
         self._alignment_search: AxisSearch | None = None
-        self._failed_alignment_axes: dict[str, str] = {}
+        self._alignment_return: list[Direction] = []
+        self._alignment_return_failure: tuple[str, str] | None = None
+        self._finished_axes: dict[str, str | None] = {}
         self._stopping = False
         self._recovering = False
 
@@ -460,6 +462,8 @@ class MotionController:
         self._operation = self._pending_operation = None
         self._recovering = False
         self._alignment_search = None
+        self._alignment_return = []
+        self._alignment_return_failure = None
         self._feedback_retry_started_at = None
         self._confirmations = 0
         self._neutral_required = True
@@ -529,8 +533,10 @@ class MotionController:
         self._calibration_presses = presses
         self._presses_sent = 0
         self._corrections = self._confirmations = 0
-        self._failed_alignment_axes = {}
+        self._finished_axes.clear()
         self._alignment_search = None
+        self._alignment_return = []
+        self._alignment_return_failure = None
         self._feedback = None
         self._neutral_required = True
         self.phase = "calibrating" if kind == "calibration" else "aligning"
@@ -562,7 +568,6 @@ class MotionController:
                 self._recovering = True
                 self._recovery_started = now
                 self._recovery_rotations = self._recovery_x_steps = self._recovery_x_remaining = 0
-                self._alignment_search = None
                 self._feedback_retry_started_at = None
                 self.message = "Searching for the landmark"
                 self._freshness(now)
@@ -639,7 +644,8 @@ class MotionController:
             if feedback.usable and math.isfinite(feedback.dx) and math.isfinite(feedback.dy):
                 self._recovering = False
                 self._op_started += now - self._recovery_started
-                self._failed_alignment_axes = {}
+                if self._alignment_search is not None:
+                    self._alignment_search = AxisSearch(self._alignment_search.axis, self.context.tolerance_px)
                 self.message = "Landmark found; resuming alignment"
             else:
                 self._recovery_step(now)
@@ -664,21 +670,72 @@ class MotionController:
                 self.phase = "ready"
                 self.message = f"Pixel calibration saved: {scale:+.6g} px/right press"
             return
+        if self._alignment_return_failure is not None:
+            axis, reason = self._alignment_return_failure
+            if self._alignment_return:
+                direction = self._alignment_return.pop(0)
+                self._stage = "moving"
+                self.message = f"Returning {axis} to its best measured position"
+                self._press(direction, now, "align")
+                return
+            self._finished_axes[axis] = reason
+            self._alignment_return_failure = None
         axes = {"X": feedback.dx}
         if self.config.quad_relay:
             axes["Y"] = feedback.dy
         target = "XY" if self.config.quad_relay else "X"
-        available_axes = {axis: offset for axis, offset in axes.items()
-                          if axis not in self._failed_alignment_axes}
-        if not available_axes:
-            self.cancel("; ".join(self._failed_alignment_axes.values()))
-            return
-        largest = max(available_axes, key=lambda axis: abs(available_axes[axis]))
-        if abs(axes[largest]) <= self.context.tolerance_px:
-            self._alignment_search = None
+        tolerance = self.context.tolerance_px
+        # A completed axis stays completed until the operator starts another run.
+        remaining = [axis for axis in axes if axis not in self._finished_axes]
+        if self._alignment_search is None:
+            remaining.sort(key=lambda axis: abs(axes[axis]), reverse=True)
+        else:
+            active = self._alignment_search.axis
+            remaining.remove(active)
+            remaining.insert(0, active)
+        for axis in remaining:
+            if abs(axes[axis]) <= tolerance:
+                if not feedback.usable:
+                    self._confirmations = 0
+                    self.message = f"{axis} is within tolerance; waiting for a valid match to confirm alignment"
+                    return
+                if self.config.quad_relay:
+                    self._finished_axes[axis] = None
+                self._alignment_search = None
+                continue
+            self._confirmations = 0
+            if self._corrections >= self.MAX_CORRECTIONS:
+                self.cancel(f"{target} alignment reached its 100 correction limit")
+                return
+            search = self._alignment_search
+            if search is None:
+                search = self._alignment_search = AxisSearch(axis, tolerance)
+            try:
+                direction = search.next_direction(axes[axis])
+                break
+            except (NoProgressError, NudgeResolutionError) as exc:
+                self._alignment_return = search.return_moves()
+                if self._alignment_return:
+                    self._alignment_search = None
+                    self._alignment_return_failure = (axis, str(exc))
+                    direction = self._alignment_return.pop(0)
+                    self._stage = "moving"
+                    self.message = f"Returning {axis} to its best measured position"
+                    self._press(direction, now, "align")
+                    return
+                self._finished_axes[axis] = str(exc)
+                self._alignment_search = None
+            except ValueError as exc:
+                self.cancel(str(exc))
+                return
+        else:
+            issues = [reason or f"{axis} finished outside tolerance"
+                      for axis, reason in self._finished_axes.items()
+                      if reason or abs(axes[axis]) > tolerance]
+            if issues:
+                self.cancel("; ".join(issues))
+                return
             if not feedback.usable:
-                # Large Y may allow coarse X alignment, but it must never let
-                # an uncertain near-zero X estimate confirm completion.
                 self._confirmations = 0
                 self.message = f"{target} is within tolerance; waiting for a valid match to confirm alignment"
                 return
@@ -686,36 +743,8 @@ class MotionController:
             self.message = f"Confirming {target} alignment ({self._confirmations}/3)"
             if self._confirmations >= 3:
                 self._operation = None
-                self._alignment_search = None
                 self.phase = "ready"
-                self.message = ("; ".join(self._failed_alignment_axes.values())
-                                if self._failed_alignment_axes else f"{target} aligned")
-            return
-        self._confirmations = 0
-        if self._corrections >= self.MAX_CORRECTIONS:
-            self.cancel(f"{target} alignment reached its 100 correction limit")
-            return
-        search = self._alignment_search
-        if search is None or abs(axes[search.axis]) <= self.context.tolerance_px:
-            search = self._alignment_search = AxisSearch(largest, self.context.tolerance_px)
-        try:
-            direction = search.next_direction(axes[search.axis])
-        except NoProgressError as exc:
-            self._failed_alignment_axes[search.axis] = str(exc)
-            self._alignment_search = None
-            if len(self._failed_alignment_axes) == len(axes):
-                self.cancel("; ".join(self._failed_alignment_axes.values()))
-                return
-            remaining = {axis: offset for axis, offset in axes.items()
-                         if axis not in self._failed_alignment_axes}
-            largest = max(remaining, key=lambda axis: abs(remaining[axis]))
-            if abs(remaining[largest]) <= self.context.tolerance_px:
-                self.message = str(exc)
-                return
-            search = self._alignment_search = AxisSearch(largest, self.context.tolerance_px)
-            direction = search.next_direction(remaining[largest])
-        except ValueError as exc:
-            self.cancel(str(exc))
+                self.message = f"{target} aligned"
             return
         self._corrections += 1
         self._stage = "moving"
@@ -730,10 +759,10 @@ class MotionController:
         if self._recovery_x_remaining:
             self._recovery_x_remaining -= 1
             direction = Direction.RIGHT if self.config.recovery_x_direction == "right" else Direction.LEFT
-        elif self._recovery_rotations < self.config.recovery_rotation_steps:
+        elif "Y" not in self._finished_axes and self._recovery_rotations < self.config.recovery_rotation_steps:
             self._recovery_rotations += 1
             direction = Direction.UP
-        elif self._recovery_x_steps < self.config.recovery_x_steps:
+        elif "X" not in self._finished_axes and self._recovery_x_steps < self.config.recovery_x_steps:
             self._recovery_x_steps += 1
             self._recovery_rotations = 0
             self._recovery_x_remaining = self.config.recovery_x_nudges - 1

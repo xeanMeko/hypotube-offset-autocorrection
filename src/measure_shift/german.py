@@ -285,6 +285,10 @@ GERMAN = {
     "Align XY and reference capture must use different digital inputs":
         "XY-Ausrichtung und Referenzaufnahme benötigen unterschiedliche Eingänge.",
     "XY aligned": "Beide Achsen ausgerichtet",
+    "X finished outside tolerance": "X liegt nach der Ausrichtung außerhalb der Toleranz",
+    "Y finished outside tolerance": "Y liegt nach der Ausrichtung außerhalb der Toleranz",
+    "Y is within tolerance; waiting for a valid match to confirm alignment":
+        "Y liegt innerhalb der Toleranz. Warten auf eine gültige Bestätigungsmessung.",
     "Aligning Y": "Y wird ausgerichtet",
     "Crossed Y target · reversing": "Y-Ziel überschritten · Richtung wird gewechselt",
     "Requested Y tolerance is smaller than one joystick nudge can resolve":

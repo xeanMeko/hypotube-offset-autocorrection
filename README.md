@@ -357,8 +357,10 @@ taking over with the physical joystick because the app cannot sense its position
 **Align XY** starts on the axis with the larger absolute offset (X on a tie).
 After each timed pulse it reads both axes from a fresh, settled image. It stays
 on the active axis until that axis reaches tolerance, then corrects the other
-axis if needed. It can revisit an axis displaced by a later move. Three fresh,
-valid frames with both axes individually within tolerance confirm alignment.
+axis if needed. If nudges are too coarse or stop improving the offset, the run
+moves on to the other axis. Each axis gets one turn. If the second axis displaces
+the first, the run finishes and reports which axis is outside tolerance.
+Three fresh, valid frames with both axes within tolerance confirm successful alignment.
 Pixel calibration still measures X movement per right press.
 
 In **Motion Setup → Alignment recovery**, you can enable landmark recovery

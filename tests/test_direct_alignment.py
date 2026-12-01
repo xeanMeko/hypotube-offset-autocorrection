@@ -98,6 +98,21 @@ def test_direct_alignment_stops_when_slack_exceeds_no_progress_limit():
     assert axis.controller.armed
 
 
+def test_no_progress_retraces_to_best_measured_position():
+    axis = DirectAxis(config=replace(MotionConfig(), quad_relay=False))
+    for offset in (10, 5, 9, 10, 11):
+        axis.sample(offset)
+        assert axis.pending is not None
+        axis.finish()
+    axis.sample(12)
+    assert "Returning X" in axis.controller.message
+    while axis.pending is not None:
+        axis.finish()
+        axis.sample(12)
+    assert axis.steps[5:] == [-step for step in reversed(axis.steps[1:5])]
+    assert "without progress" in axis.controller.message
+
+
 def test_default_nudge_probes_right_and_preserves_settings():
     axis = DirectAxis(config=MotionConfig(), nudge=1, slack=3, error=-20)
     axis.run()
@@ -301,21 +316,45 @@ def test_quad_stays_on_largest_axis_until_in_tolerance(dx, dy, first):
     axis.finish()
     # The second axis settled, but cross-axis motion displaced the first.
     dx, dy = (.5, -3) if first == Direction.UP else (-3, .5)
-    assert moves(axis.sample(dx, dy=dy))[0].direction == first
-    axis.finish()
-    for _ in range(3):
-        assert not moves(axis.sample(.8, dy=-.8))
-    assert axis.controller.message == "XY aligned"
+    assert not moves(axis.sample(dx, dy=dy))
+    assert axis.controller._operation is None
+    drifted = "Y" if first == Direction.UP else "X"
+    assert axis.controller.message == f"{drifted} finished outside tolerance"
 
 
-def test_quad_y_reversal_and_unreachable_tolerance():
+@pytest.mark.parametrize("limited_axis", ["X", "Y"])
+@pytest.mark.parametrize("other_already_aligned", [False, True])
+def test_quad_nudge_limit_corrects_other_axis_only_if_needed(limited_axis, other_already_aligned):
     axis = DirectAxis(config=MotionConfig.quad_defaults())
-    for offset, direction in [(3, Direction.UP), (7, Direction.DOWN), (3, Direction.DOWN),
-                              (-2, Direction.UP), (3, Direction.DOWN)]:
-        assert moves(axis.sample(.2, dy=offset))[0].direction == direction
+    forward, other = ((Direction.RIGHT, Direction.UP) if limited_axis == "X"
+                      else (Direction.UP, Direction.RIGHT))
+
+    def sample(limited_offset, other_offset):
+        dx, dy = ((limited_offset, other_offset) if limited_axis == "X"
+                  else (other_offset, limited_offset))
+        return moves(axis.sample(dx, dy=dy))
+
+    if other_already_aligned:
+        assert sample(3, 5)[0].direction == other
         axis.finish()
-    assert not moves(axis.sample(.2, dy=-2))
-    assert "Requested Y tolerance" in axis.controller.message
+    other_offset = .2 if other_already_aligned else 2
+    for offset, direction in [(3, forward), (7, -forward), (3, -forward),
+                              (-2, forward), (3, -forward)]:
+        assert sample(offset, other_offset)[0].direction == direction
+        axis.finish()
+    # Even if the completed axis has drifted by the time the second one
+    # hits its nudge limit, the controller must finish here.
+    handoff = sample(-2, 2)
+    if other_already_aligned:
+        assert not handoff
+        assert axis.controller._operation is None
+    else:
+        assert handoff[0].direction == other
+        axis.finish()
+    for _ in range(3):
+        assert not sample(-2, .2)
+    assert axis.controller._operation is None
+    assert f"Requested {limited_axis} tolerance" in axis.controller.message
 
 
 @pytest.mark.parametrize("failed_axis", ["X", "Y"])
@@ -335,3 +374,36 @@ def test_quad_no_progress_stops_only_failed_axis(failed_axis):
     assert axis.controller._operation is None
     assert f"Direct {failed_axis} alignment stopped after 4" in axis.controller.message
     assert axis.controller.message != "XY aligned"
+
+
+def test_quad_finishes_after_both_axes_fail_to_progress():
+    axis = DirectAxis(config=MotionConfig.quad_defaults())
+    for direction in [Direction.RIGHT] * 4 + [Direction.UP] * 4:
+        assert moves(axis.sample(20, dy=8))[0].direction == direction
+        axis.finish()
+    assert not moves(axis.sample(20, dy=8))
+    assert axis.controller._operation is None
+    for label in ("X", "Y"):
+        assert f"Direct {label} alignment stopped" in axis.controller.message
+
+
+@pytest.mark.parametrize("first,second", [(Direction.RIGHT, Direction.UP), (Direction.UP, Direction.RIGHT)])
+def test_quad_landmark_recovery_respects_completed_axis(first, second):
+    config = replace(MotionConfig.quad_defaults(), recovery_enabled=True,
+                     recovery_rotation_steps=2, recovery_x_steps=1, recovery_x_direction="right")
+    axis = DirectAxis(config=config)
+    dx, dy = (8, 4) if first == Direction.RIGHT else (4, 8)
+    assert moves(axis.sample(dx, dy=dy))[0].direction == first
+    axis.finish()
+    dx, dy = (0, 4) if first == Direction.RIGHT else (4, 0)
+    assert moves(axis.sample(dx, dy=dy))[0].direction == second
+    axis.finish()
+    axis.sample(0, usable=False, validity="invalid")
+    axis.now += axis.controller.FEEDBACK_RETRY_S
+    axis.sample(0, usable=False, validity="invalid")
+    assert axis.controller._recovering
+    assert moves(axis.sample(0, usable=False, validity="invalid"))[0].direction == second
+    axis.finish()
+    # Recovery displaced the completed axis. The other axis still owns this turn.
+    dx, dy = (15, 2) if first == Direction.RIGHT else (2, 15)
+    assert moves(axis.sample(dx, dy=dy))[0].direction == second
