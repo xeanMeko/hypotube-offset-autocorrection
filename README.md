@@ -407,59 +407,6 @@ and run the receiver in a second terminal:
 Press the app's arrow keys to exercise the contacts, or use its alignment
 trigger. The listener reports each received direction. Ctrl-C ends the listener.
 
-### Dual-relay bench setup
-
-Existing dual-relay profiles retain their UIDs and direction inputs. The default
-bench relay UID is **2j7T** and the Digital In UID is **27s4**. The
-app connects at startup and waits for the controls to be released. Use
-**Connect hardware** to disconnect or retry. Loading a settings profile
-disconnects hardware until you reconnect.
-
-| Default direction | Dual Relay contact | Digital In |
-| --- | --- | --- |
-| Right | A0 | 1 |
-| Left | A1 | 2 |
-
-The physical joystick, arrow keys, **Align X**, and **Run pixel calibration** send the same relay
-nudge. The relay releases on its own timer. Open **Settings → Relay pulse timing** to see a live preview. Set **Pulse duration** (default
-80 ms) and **Release interval** (default 100 ms) to suit the receiving
-controller, allowing it to finish the nudge before the next press. **Nudge
-repeat rate** caps how often the app sends pulses (default 2 Hz). Hold the
-joystick left or right, or hold an arrow key in the active main window, to repeat.
-Moving the joystick during automatic alignment cancels the operation. The app filters its relay echoes so a nudge
-cannot trigger a second pulse. **STOP** releases the relays and ends the
-alignment attempt. The receiving controller handles movement already accepted.
-
-With a Silent Stepper connected on the bench, each **Align X** correction requires
-feedback from Digital In. Both direction inputs must start idle. The app pulses
-the relay and commands one motor nudge when it observes the matching input close
-during the pulse. The next correction waits for contact release and motor
-completion. If the app misses the closure, it stops alignment and reports the
-input channel. The configured press must be long enough for a digital input read
-to capture it. This feedback requirement applies only to bench **Align X**.
-
-### Direct X alignment
-
-With a live IDS or Basler camera, a reference, and released manual controls,
-click **Align X** or raise the configured **Align X** digital input from LOW
-to HIGH. The default channel is **3**. Holding it HIGH starts one attempt.
-Starting with the input HIGH, or pressing while the app is busy, requires
-release and a new rising edge. Configure or disable the trigger under
-**Digital inputs → Apply digital inputs**. If you assign a separate
-**Reference capture** channel, each rising edge can capture a reference, with
-at least one second between captures.
-
-If X is outside tolerance, alignment starts with one right relay nudge. It
-waits for relay release and camera settling, then compares the new signed
-`dx` with the previous measurement. It continues in the same direction
-when the error shrinks, and reverses when the error grows or crosses zero.
-The app checks for repeated endpoints and stops after 4 nudges without
-progress, 100 corrections, or 60 seconds. Three fresh, valid measurements
-inside the configured tolerance confirm alignment. Camera feedback uses a
-freshness barrier and at least 200 ms of settling after the nudge interval.
-Manual input, Stop, disconnect, or a change in camera or reference cancels
-alignment.
-
 ### Optional pixel calibration
 
 In **Motion Setup → Pixel calibration**, **Run pixel calibration** measures the signed X displacement per right relay
